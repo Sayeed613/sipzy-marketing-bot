@@ -247,6 +247,8 @@ function eligibleTestContacts() {
 }
 
 async function sendInitialTemplate({ contact, template, languageCode, components }) {
+  // Central safety guard: every outbound WhatsApp send must pass the
+  // isSendingAllowed check from whatsapp.js.
   if (!isSendingEnabled()) {
     return {
       sent: false,

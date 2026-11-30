@@ -525,6 +525,65 @@ function initDb() {
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
   `);
 
+  // ---- Customer Memory (Phase 1) ----
+  // Central customer memory layer: one record per normalized phone number.
+  // Aggregates data from conversations, enquiries, leads, and orders.
+  // Reuses existing WhatsApp phone normalization.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS customers (
+      id TEXT PRIMARY KEY,
+      normalized_phone TEXT NOT NULL UNIQUE,
+      phone TEXT NOT NULL DEFAULT '',
+      customer_name TEXT NOT NULL DEFAULT '',
+      profile_name TEXT NOT NULL DEFAULT '',
+      business_name TEXT NOT NULL DEFAULT '',
+      business_category TEXT NOT NULL DEFAULT '',
+      product_type TEXT NOT NULL DEFAULT '',
+      cup_size TEXT NOT NULL DEFAULT '',
+      quantity INTEGER NOT NULL DEFAULT 0,
+      delivery_location TEXT NOT NULL DEFAULT '',
+      budget TEXT NOT NULL DEFAULT '',
+      sample_required INTEGER NOT NULL DEFAULT 0,
+      price_enquiry INTEGER NOT NULL DEFAULT 0,
+      purchase_timeline TEXT NOT NULL DEFAULT '',
+      missing_info TEXT NOT NULL DEFAULT '[]',
+      conversation_stage TEXT NOT NULL DEFAULT 'new_enquiry',
+      status TEXT NOT NULL DEFAULT 'new',
+      lead_id TEXT,
+      lead_verified INTEGER NOT NULL DEFAULT 0,
+      whatsapp_opt_out INTEGER NOT NULL DEFAULT 0,
+      opt_out_at TEXT,
+      opt_out_message TEXT NOT NULL DEFAULT '',
+      converted_at TEXT,
+      last_interaction_at TEXT,
+      last_message TEXT NOT NULL DEFAULT '',
+      last_status TEXT NOT NULL DEFAULT '',
+      quotation_status TEXT NOT NULL DEFAULT '{}',
+      sample_requirements TEXT,
+      outstanding_questions TEXT NOT NULL DEFAULT '[]',
+      next_actions TEXT NOT NULL DEFAULT '[]',
+      previous_conversation_summaries TEXT NOT NULL DEFAULT '[]',
+      order_history TEXT NOT NULL DEFAULT '[]',
+      previous_enquiry_ids TEXT NOT NULL DEFAULT '[]',
+      preferred_language TEXT NOT NULL DEFAULT 'en',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(normalized_phone);
+    CREATE INDEX IF NOT EXISTS idx_customers_status ON customers(status);
+    CREATE INDEX IF NOT EXISTS idx_customers_stage ON customers(conversation_stage);
+    CREATE INDEX IF NOT EXISTS idx_customers_business_category ON customers(business_category);
+  `);
+
+  // Add profile_name column if it doesn't exist
+  {
+    const customerColumns = db.prepare('PRAGMA table_info(customers)').all().map((column) => column.name);
+    if (!customerColumns.includes('profile_name')) {
+      db.exec("ALTER TABLE customers ADD COLUMN profile_name TEXT NOT NULL DEFAULT ''");
+    }
+  }
+
   // ---- Security foundation (additive only) ----
   // Users, sessions and audit logs for admin authentication. Existing data
   // is untouched; passwords are never stored in plaintext.
@@ -576,6 +635,23 @@ function initDb() {
     CREATE INDEX IF NOT EXISTS idx_quotations_status2 ON quotations(status);
     CREATE INDEX IF NOT EXISTS idx_orders_status2 ON orders(status);
   `);
+
+  // ---- Durable task engine (Phase 2, additive only) ----
+  // Loaded from a migration file so the DDL is reviewed in one place.
+  // IF NOT EXISTS makes this safe to run on every startup.
+  try {
+    const migrationPath = path.join(__dirname, 'migrations', '002-agent-tasks.sql');
+    if (fs.existsSync(migrationPath)) {
+      const migrationSql = fs.readFileSync(migrationPath, 'utf8');
+      // Split on semicolons but keep it simple and safe for the known file.
+      const statements = migrationSql.split(';').map((s) => s.trim()).filter((s) => s.length);
+      for (const statement of statements) {
+        db.exec(statement);
+      }
+    }
+  } catch (err) {
+    console.error(`[sipzy] startup migration 002-agent-tasks failed: ${err.message}`);
+  }
 
   // Do NOT close the DB here: getDb() relies on this same connection
   // for all later queries. Closing it would leave services with a

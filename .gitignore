@@ -25,3 +25,12 @@ Thumbs.db
 .env
 .env.local
 .env.*.local
+
+# Temporary debug / repro scripts (not part of the product)
+tmp/
+
+# One-off debug scripts from development (not part of the product)
+freshen_analyzer.sh
+parse_error.py
+patch.js
+patch_analyzer.py

@@ -288,6 +288,7 @@ test('outreach-ready requires verified AND approved AND not suppressed', () => {
     city: 'Bengaluru',
     address: 'Indiranagar',
     website: 'approval.example',
+    whatsapp_opt_in: true,
   });
 
   assert.equal(checkLeadOutreach(lead.id).allowed, false);

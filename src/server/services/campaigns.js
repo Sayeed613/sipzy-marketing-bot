@@ -769,10 +769,12 @@ export async function processCampaignCycle(options = {}) {
     ).run(nowIso(), nowIso(), row.id);
     if (claim.changes === 0) continue; // already claimed
 
-    const sendingEnabled = process.env.WHATSAPP_SENDING_ENABLED === 'true' && process.env.DRY_RUN !== 'true';
-    const dryRun = process.env.DRY_RUN !== 'false';
+    // Single source of truth for outbound safety: delegate to the central
+    // guard in whatsapp.js so every sending path shares the same check.
+    const { isSendingAllowed } = await import('./whatsapp.js');
+    const dryRun = !isSendingAllowed();
 
-    if (dryRun || !sendingEnabled) {
+    if (dryRun) {
       db().prepare(
         `UPDATE outreach_queue SET delivery_status = 'dry_run', stop_reason = 'dry_run', updated_at = ? WHERE id = ?`
       ).run(nowIso(), row.id);
@@ -783,6 +785,8 @@ export async function processCampaignCycle(options = {}) {
     }
 
     // Actual send (only possible when explicitly enabled; still guarded).
+    // Uses the central isSendingAllowed guard from whatsapp.js so there is
+    // a single source of truth for outbound safety across all sending paths.
     let sendResult = null;
     let sendError = null;
     try {
@@ -794,8 +798,12 @@ export async function processCampaignCycle(options = {}) {
           body: row.message_body,
         });
       } else {
-        const { sendWhatsAppMessage } = await import('./whatsapp.js');
-        sendResult = await sendWhatsAppMessage({ to: phone, body: row.message_body, template: row.template_id });
+        const { sendWhatsAppMessage, isSendingAllowed } = await import('./whatsapp.js');
+        if (!isSendingAllowed()) {
+          sendResult = { sent: false, reason: 'sending_disabled' };
+        } else {
+          sendResult = await sendWhatsAppMessage({ to: phone, body: row.message_body, template: row.template_id });
+        }
       }
     } catch (err) {
       sendError = err;

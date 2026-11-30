@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeMessage, buildEnquiryFromAnalysis } from '../services/analyzer.js';
+import {
+  analyzeMessage,
+  buildEnquiryFromAnalysis,
+  SIPZY_BRAND_NAMES,
+  isSipzyBrandName,
+  buildCustomerName,
+} from '../services/analyzer.js';
 
 /**
  * Local analyzer tests — no database, no network.
@@ -364,4 +370,318 @@ test('buildEnquiryFromAnalysis: never produces a confirmed order', () => {
   const { errors, data } = buildEnquiryFromAnalysis(analysis, { enquiry_status: 'confirmed-order' });
   assert.ok(errors.length > 0);
   assert.notEqual(data.enquiry_status, 'confirmed-order');
+});
+
+test('isSipzyBrandName: normalises case and whitespace, then exact-matches against the shared brand/alias list', () => {
+  assert.equal(isSipzyBrandName('SIPZY'), true);
+  assert.equal(isSipzyBrandName('SIPZY MARKETING BOT'), true);
+  assert.equal(isSipzyBrandName('SIPZY ENTERPRISES'), true);
+  assert.equal(isSipzyBrandName(' sipzy '), true);
+
+  // Single-space collapse is used, not full whitespace collapse, so a brand
+  // written with multiple consecutive spaces is NOT treated as a brand match.
+  assert.equal(isSipzyBrandName('SIPZY   MARKETING   BOT'), false);
+  assert.equal(isSipzyBrandName('SIPZY\nMARKETING BOT'), false);
+
+  assert.equal(isSipzyBrandName('sipzy enterprises'), true);
+  assert.equal(isSipzyBrandName('SIPZY Cups'), true);
+  assert.equal(isSipzyBrandName('SIPZY Cups India'), true);
+  assert.equal(isSipzyBrandName('sipzy marketing'), true);
+
+  // Normalisation preserves punctuation, so a brand written with trailing
+  // punctuation is NOT treated as a brand match (established analyzer behaviour).
+  assert.equal(isSipzyBrandName('sipzy marketing bot.'), false);
+
+  // Legitimate business names that merely contain similar words are kept.
+  assert.equal(isSipzyBrandName('Sipzy Enterprises Ltd'), false);
+  assert.equal(isSipzyBrandName('Sipzy marketing bot extra'), false);
+  assert.equal(isSipzyBrandName('Sarah'), false);
+  assert.equal(isSipzyBrandName('Bluebird Cafe'), false);
+  assert.equal(isSipzyBrandName('sipzy enterprises something'), false);
+  assert.equal(isSipzyBrandName('SIPZY Cups Wholesale'), false);
+  assert.equal(isSipzyBrandName('sipzy cups inc'), false);
+});
+
+test('isSipzyBrandName: safe for empty, null, and non-string values', () => {
+  assert.equal(isSipzyBrandName(null), false);
+  assert.equal(isSipzyBrandName(undefined), false);
+  assert.equal(isSipzyBrandName(''), false);
+  assert.equal(isSipzyBrandName('   '), false);
+  assert.equal(isSipzyBrandName(0), false);
+  assert.equal(isSipzyBrandName(false), false);
+});
+
+test('buildCustomerName: prefers a genuine customer name over the profile name', () => {
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY',
+      customerName: 'Ravi',
+    }),
+    'Ravi',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY Marketing Bot',
+      customerName: 'Ravi',
+    }),
+    'Ravi',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY Enterprises',
+      customerName: 'Ravi',
+    }),
+    'Ravi',
+  );
+});
+
+test('buildCustomerName: falls back to a genuine profile name when the customer name is missing or branded', () => {
+  assert.equal(
+    buildCustomerName({
+      profileName: 'Ravi',
+      customerName: null,
+    }),
+    'Ravi',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'Ravi',
+      customerName: '',
+    }),
+    'Ravi',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'Ravi',
+      customerName: undefined,
+    }),
+    'Ravi',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'Blue Cafe',
+      customerName: 'sipzy',
+    }),
+    'Blue Cafe',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'Blue Cafe',
+      customerName: 'SIPZY Marketing Bot',
+    }),
+    'Blue Cafe',
+  );
+});
+
+test('buildCustomerName: returns empty when the profile name is also a SIPZY brand name', () => {
+  assert.equal(
+    buildCustomerName({
+      profileName: 'Sipzy Enterprises',
+      customerName: 'sipzy',
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY Marketing Bot',
+      customerName: 'sipzy',
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'sipzy enterprises',
+      customerName: 'SIPZY',
+    }),
+    '',
+  );
+});
+
+test('buildCustomerName: never returns a SIPZY brand name as the customer name', () => {
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY',
+      customerName: 'SIPZY',
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY Marketing Bot',
+      customerName: 'SIPZY Marketing Bot',
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY Enterprises',
+      customerName: 'SIPZY Enterprises',
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY Marketing Bot',
+      customerName: 'SIPZY',
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY',
+      customerName: 'SIPZY Marketing Bot',
+    }),
+    '',
+  );
+});
+
+test('buildCustomerName: returns an empty string when both names are invalid or branded', () => {
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY Marketing Bot',
+      customerName: 'SIPZY Enterprises',
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: null,
+      customerName: null,
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: '',
+      customerName: '',
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: undefined,
+      customerName: undefined,
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY',
+      customerName: null,
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: null,
+      customerName: 'SIPZY',
+    }),
+    '',
+  );
+});
+
+test('SIPZY_BRAND_NAMES contains the shared project brand names and known aliases', () => {
+  // Exact brand names recognised by the local analyzer.
+  assert.ok(SIPZY_BRAND_NAMES.includes('sipzy'));
+  assert.ok(SIPZY_BRAND_NAMES.includes('sipzy marketing bot'));
+  assert.ok(SIPZY_BRAND_NAMES.includes('sipzy enterprises'));
+  // Broader aliases used across the project (AI draft replies, etc.).
+  assert.ok(SIPZY_BRAND_NAMES.includes('sipzy marketing'));
+  assert.ok(SIPZY_BRAND_NAMES.includes('sipzy cups'));
+  assert.ok(SIPZY_BRAND_NAMES.includes('sipzy cups india'));
+  // The exported shared list is the superset: the legacy exact-brand list is a
+  // strict subset, never a separate third list.
+  assert.equal(SIPZY_BRAND_NAMES.length, new Set(SIPZY_BRAND_NAMES).size);
+});
+
+test('isSipzyBrandName: rejects the broader SIPZY aliases used project-wide', () => {
+  // Exact brand names.
+  assert.equal(isSipzyBrandName('SIPZY'), true);
+  assert.equal(isSipzyBrandName('SIPZY MARKETING BOT'), true);
+  assert.equal(isSipzyBrandName('SIPZY ENTERPRISES'), true);
+  assert.equal(isSipzyBrandName('sipzy enterprises'), true);
+  // Broader aliases.
+  assert.equal(isSipzyBrandName('SIPZY Cups'), true);
+  assert.equal(isSipzyBrandName('sipzy cups'), true);
+  assert.equal(isSipzyBrandName('SIPZY Cups India'), true);
+  assert.equal(isSipzyBrandName('sipzy cups india'), true);
+  assert.equal(isSipzyBrandName('sipzy marketing'), true);
+  assert.equal(isSipzyBrandName('SIPZY MARKETING'), true);
+
+  // Genuine business/customer names are not rejected.
+  assert.equal(isSipzyBrandName('Acme Cafe'), false);
+  assert.equal(isSipzyBrandName('Bluebird Cafe'), false);
+  assert.equal(isSipzyBrandName('Sarah'), false);
+
+  // Legitimate business names that merely contain similar words are kept.
+  assert.equal(isSipzyBrandName('Sipzy Enterprises Ltd'), false);
+  assert.equal(isSipzyBrandName('sipzy enterprises something'), false);
+  assert.equal(isSipzyBrandName('SIPZY Marketing Bot extra'), false);
+  assert.equal(isSipzyBrandName('sipzy cups wholesale'), false);
+});
+
+test('buildCustomerName: rejects the broader SIPZY aliases as customer names', () => {
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY',
+      customerName: 'SIPZY Cups',
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'sipzy cups india',
+      customerName: 'SIPZY',
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY Cups',
+      customerName: 'SIPZY Marketing Bot',
+    }),
+    '',
+  );
+  // Both branded, so the result is empty even though one value is a broader alias.
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY Cups India',
+      customerName: 'SIPZY Cups',
+    }),
+    '',
+  );
+});
+
+test('buildCustomerName: prefers a genuine extracted name over a brand-like WhatsApp profile name', () => {
+  // WhatsApp profile says "SIPZY" but the message body extracts a real customer name.
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY',
+      customerName: 'Ravi',
+    }),
+    'Ravi',
+  );
+  // Profile says "SIPZY Marketing Bot", body extracts a genuine business name.
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY Marketing Bot',
+      customerName: 'Bluebird Cafe',
+    }),
+    'Bluebird Cafe',
+  );
+  // No extracted name and no genuine profile name -> empty.
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY',
+      customerName: null,
+    }),
+    '',
+  );
+  assert.equal(
+    buildCustomerName({
+      profileName: 'SIPZY Marketing Bot',
+      customerName: '',
+    }),
+    '',
+  );
 });

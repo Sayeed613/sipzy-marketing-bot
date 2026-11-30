@@ -67,6 +67,12 @@ const VALID_SIZES = ['250ml', '350ml', '450ml'];
 const VALID_PRODUCT_TYPES = ['Hot', 'Cold'];
 
 // ---------------------------------------------------------------------------
+// SIPZY brand-name filtering (single shared implementation)
+// ---------------------------------------------------------------------------
+// (isSipzyBrandName, buildCustomerName, SIPZY_BRAND_NAMES are imported at the
+// bottom of this module from ./customer-names.js — see the shared import block.)
+
+// ---------------------------------------------------------------------------
 // Text helpers
 // ---------------------------------------------------------------------------
 
@@ -708,6 +714,15 @@ function buildEnquiryFromAnalysis(analysis, overrides = {}) {
   return { errors, data };
 }
 
+// Customer-name and brand-filtering symbols come from the shared module so the
+// analyzer, AI draft replies and conversation pipeline all use one implementation.
+import {
+  SIPZY_BRAND_NAMES,
+  isSipzyBrandName,
+  buildCustomerName,
+  normalizeForBrand,
+} from './customer-names.js';
+
 export {
   analyzeMessage,
   buildEnquiryFromAnalysis,
@@ -716,4 +731,8 @@ export {
   INTENT_TO_STATUS,
   PARSER_VERSION,
   FIELD_LABELS,
+  SIPZY_BRAND_NAMES,
+  isSipzyBrandName,
+  buildCustomerName,
+  normalizeForBrand,
 };

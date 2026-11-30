@@ -33,7 +33,17 @@ router.get('/webhook', (req, res) => {
 
 router.post('/webhook', async (req, res) => {
   const signature = req.get('x-hub-signature-256');
-  const rawBody = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
+
+  if (!signature) {
+    return res.sendStatus(401);
+  }
+
+  const rawBody = req.rawBody;
+
+  if (!rawBody || !Buffer.isBuffer(rawBody)) {
+    console.error('[sipzy] whatsapp webhook rejected: rawBody not captured');
+    return res.sendStatus(401);
+  }
 
   if (!verifyWebhookSignature(rawBody, signature)) {
     return res.sendStatus(401);

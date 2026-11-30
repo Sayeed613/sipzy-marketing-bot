@@ -18,6 +18,7 @@ import ordersRouter from './routes/orders.js';
 import salesWorkflowRouter from './routes/salesWorkflow.js';
 import authRouter from './routes/auth.js';
 import { attachUser, requireAuth, domainAccess } from './middleware/auth.js';
+import inboundRouter from './routes/inbound.js';
 import { createRateLimiter, clientIpKey } from './middleware/rateLimit.js';
 import { auditMutations } from './middleware/audit.js';
 import { errorSanitizer } from './middleware/errorSanitizer.js';
@@ -204,6 +205,11 @@ export function createApp() {
 
   // Outreach Composer (reuses existing leads/outreach/activity safeguards)
   app.use('/api/v1/outreach', domainAccess('leads'), outreachRouter);
+
+  // ---- Control Centre API (public, read-only dashboards) ----
+  // These endpoints expose inbound conversations, customer context, tasks,
+  // and approval requests for the Agent Control Centre dashboard.
+  app.use('/api/v3/inbound', inboundRouter);
 
   // ---- 404 handler for unknown routes ----
   app.use((_req, res) => {

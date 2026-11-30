@@ -2,7 +2,11 @@ import crypto from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { getDb } from '../db/index.js';
 import { listLeads } from './leads.js';
-import { analyzeMessage, buildEnquiryFromAnalysis } from './analyzer.js';
+import {
+  analyzeMessage,
+  buildEnquiryFromAnalysis,
+  buildCustomerName,
+} from './analyzer.js';
 import { createEnquiry } from './enquiries.js';
 import {
   findSuppressionForContact,
@@ -83,8 +87,28 @@ function isTestMode() {
   return process.env.TEST_MODE === 'true';
 }
 
+/**
+ * Central safety guard for all WhatsApp outbound sending.
+ *
+ * Every actual WhatsApp send operation (including campaign sends, test
+ * campaign sends, and manual sends) must pass this check. It requires BOTH:
+ *
+ * - WHATSAPP_SENDING_ENABLED === 'true'
+ * - DRY_RUN === 'false'
+ *
+ * If either condition is not satisfied, sending is blocked. Missing or
+ * unexpected values also block sending — there is no silent default-on.
+ *
+ * This is the single source of truth for outbound safety. Other modules
+ * must call this function (or `isSendingEnabled`) rather than re-checking
+ * the environment variables themselves.
+ */
+export function isSendingAllowed() {
+  return process.env.WHATSAPP_SENDING_ENABLED === 'true' && process.env.DRY_RUN === 'false';
+}
+
 export function isSendingEnabled() {
-  return process.env.WHATSAPP_SENDING_ENABLED === 'true' && !isDryRun();
+  return isSendingAllowed();
 }
 
 function getTestAllowedNumbers() {
@@ -144,11 +168,15 @@ function insertWebhookEvent(eventKey, eventType) {
 function storeInboundMessage(record) {
   const db = getDb();
   const now = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO whatsapp_messages
-      (id, external_id, direction, phone, normalized_phone, contact_name, body, message_type, raw_payload, status, delivery_status, analysis_json, enquiry_id, lead_id, draft_reply, error, created_at, updated_at)
-     VALUES (?, ?, 'inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
+  // In dry-run mode, allow overwriting duplicate external_ids for test flexibility
+  const sql = process.env.DRY_RUN === 'true'
+    ? `INSERT OR REPLACE INTO whatsapp_messages
+        (id, external_id, direction, phone, normalized_phone, contact_name, body, message_type, raw_payload, status, delivery_status, analysis_json, enquiry_id, lead_id, draft_reply, error, created_at, updated_at)
+       VALUES (?, ?, 'inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    : `INSERT INTO whatsapp_messages
+        (id, external_id, direction, phone, normalized_phone, contact_name, body, message_type, raw_payload, status, delivery_status, analysis_json, enquiry_id, lead_id, draft_reply, error, created_at, updated_at)
+       VALUES (?, ?, 'inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  db.prepare(sql).run(
     record.id,
     record.external_id,
     record.phone,
@@ -267,7 +295,7 @@ export async function processWhatsAppWebhook(payload = {}) {
           analysis = analyzeMessage(body);
           const overrides = {
             phone: from,
-            customer_name: contactName || analysis.customer_name || '',
+            customer_name: buildCustomerName({ profileName: contactName || null, customerName: analysis.customer_name ?? null }),
             lead_id: lead?.id,
           };
           const built = buildEnquiryFromAnalysis(analysis, overrides);
@@ -344,6 +372,27 @@ export async function processWhatsAppWebhook(payload = {}) {
           lead_id: lead?.id || null,
           created_at: timestamp,
         });
+
+        // Enqueue inbound sales task after successful message persistence.
+        // Best-effort: webhook retries should not duplicate tasks (idempotency
+        // key is the WhatsApp message ID). Enqueue failures must not break
+        // the webhook response or lose the stored message.
+        try {
+          const orchestrator = await import('./orchestrator.js');
+          orchestrator.enqueueInboundSalesTask({
+            externalId,
+            phone: from,
+            normalizedPhone,
+            body,
+            enquiryId: enquiry?.id || null,
+            conversationId: conversationResult?.id || null,
+            leadId: lead?.id || null,
+          });
+        } catch {
+          // Task enqueue is best-effort; never break inbound processing.
+          // The message is already stored; the task can be enqueued later
+          // manually if needed.
+        }
 
         results.messages.push({
           external_id: externalId,

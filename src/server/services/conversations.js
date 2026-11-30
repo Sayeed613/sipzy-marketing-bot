@@ -3,8 +3,25 @@ import { getDb } from '../db/index.js';
 import { listLeads, readLead } from './leads.js';
 import { createEnquiry, readEnquiry, updateEnquiry } from './enquiries.js';
 import { normalizePhone, checkOutreachAllowed } from './suppressions.js';
-import { analyzeMessage, buildEnquiryFromAnalysis } from './analyzer.js';
+import {
+  analyzeMessage,
+  buildEnquiryFromAnalysis,
+} from './analyzer.js';
+import {
+  buildCustomerName,
+  isSipzyBrandName,
+} from './customer-names.js';
 import * as ai from './ai.js';
+import {
+  findCustomerByPhone,
+  upsertCustomer,
+  updateCustomerMemory,
+  getSuggestedNextMessage,
+  hasAlreadyAsked,
+  addConversationSummary,
+  isSipzyContact,
+  getConversationStage,
+} from './customers.js';
 
 const db = () => getDb();
 
@@ -32,7 +49,14 @@ export function findConversationByPhone(phone) {
   const normalized = normalizePhone(phone) || String(phone || '').trim();
   if (!normalized) return null;
   const row = db().prepare('SELECT * FROM conversations WHERE normalized_phone = ? ORDER BY updated_at DESC LIMIT 1').get(normalized);
-  return rowToConversation(row);
+  if (!row) return null;
+  const conversation = rowToConversation(row);
+  const messages = db().prepare('SELECT * FROM conversation_messages WHERE conversation_id = ? ORDER BY created_at ASC').all(row.id);
+  conversation.messages = messages.map((message) => ({
+    ...message,
+    metadata: parseJson(message.metadata, {}),
+  }));
+  return conversation;
 }
 
 export function readConversation(id) {
@@ -114,7 +138,8 @@ function statusFromIntent(intent, current) {
     case 'quote_requested': return 'quote_requested';
     case 'interested': return 'interested';
     case 'more_information_requested': return 'active';
-    default: return current === 'new' ? 'active' : current;
+    case 'follow_up_requested': return 'follow_up_requested';
+    default: return current;
   }
 }
 
@@ -153,16 +178,35 @@ export async function handleInboundWhatsAppMessage({ from, contactName, body, le
   const normalized = normalizePhone(phone) || phone;
   const resolvedLead = lead || leadForPhone(normalized);
 
+  // Get or create customer memory FIRST (before conversation)
+  let customer = findCustomerByPhone(normalized);
+  if (!customer) {
+    customer = upsertCustomer({ phone, lead: resolvedLead });
+  }
+
+
+
   let conversation = findConversationByPhone(normalized);
   if (!conversation) {
+    const chosenCustomerName = buildCustomerName({ profileName: contactName || null, customerName: null });
     conversation = createConversationRecord({
       phone,
       lead: resolvedLead,
-      customerName: contactName,
+      customerName: chosenCustomerName,
     });
   }
 
   appendMessage(conversation.id, 'inbound', body, 'whatsapp', { messageId, status });
+
+  // Update customer with conversation data after creating conversation
+  if (customer) {
+    upsertCustomer({
+      phone,
+      lead: resolvedLead,
+      conversation,
+      profileName: contactName || null,
+    });
+  }
 
   const existingRequirements = {
     customer_name: conversation.customer_name,
@@ -180,10 +224,19 @@ export async function handleInboundWhatsAppMessage({ from, contactName, body, le
 
   const analysis = analyzeMessage(body);
   const extracted = ai.extractRequirements(body, existingRequirements);
-  // preserve existing values when new extraction is empty
+  // preserve existing values when new extraction is empty. Uses the shared
+  // customer-name selection so the inbound pipeline, AI draft replies and the
+  // analyzer all pick customer names the same way.
+  const chosenCustomerName = buildCustomerName({
+    profileName: conversation.customer_name || contactName || null,
+    customerName: extracted.customer_name ?? null,
+  });
+  // For stage tracking, only count a name if it was actually extracted from this
+  // message. The profile/contact name stored in the conversation is not "provided"
+  // by the customer during the conversation.
   const requirements = {
-    customer_name: extracted.customer_name || conversation.customer_name || contactName || '',
-    business_name: extracted.business_name || conversation.business_name || resolvedLead?.business_name || '',
+    customer_name: extracted.customer_name || '',
+    business_name: extracted.business_name || conversation.business_name || lead?.business_name || '',
     business_category: extracted.business_category || conversation.business_category || resolvedLead?.business_cat || '',
     product_type: extracted.product_type || conversation.product_type,
     cup_size: extracted.cup_size || conversation.cup_size,
@@ -211,9 +264,25 @@ export async function handleInboundWhatsAppMessage({ from, contactName, body, le
   let aiSource = 'local';
   let aiFallback = false;
   if (newStatus !== 'opted_out' && status !== 'suppressed') {
+    // Check if we've already asked the missing questions to avoid repetition
+    const missing = ai.computeMissingInfo(requirements);
+    const alreadyAskedQuestions = [];
+    for (const field of missing) {
+      if (hasAlreadyAsked(conversation.id, `ask_${field}`)) {
+        alreadyAskedQuestions.push(field);
+      }
+    }
+
+    // Build context-aware reply that avoids repeated questions
+    const contextAwareRequirements = {
+      ...requirements,
+      missing_info: missing.filter(f => !alreadyAskedQuestions.includes(f)),
+      already_asked: alreadyAskedQuestions,
+    };
+
     const aiResult = await ai.generateAiResponse({
       conversation: { ...conversation, status: newStatus, last_message: body },
-      requirements: { ...requirements, missing_info: extracted.missing_info },
+      requirements: contextAwareRequirements,
       lastMessage: body,
       history: (conversation.messages || []).slice(-12),
     });
@@ -229,6 +298,7 @@ export async function handleInboundWhatsAppMessage({ from, contactName, body, le
     }
   }
 
+  // Update conversation record
   const updated = updateConversationRecord(conversation.id, {
     lead_id: resolvedLead?.id || conversation.lead_id,
     customer_name: requirements.customer_name,
@@ -250,6 +320,42 @@ export async function handleInboundWhatsAppMessage({ from, contactName, body, le
     reply_status: aiReply ? 'draft' : conversation.reply_status,
     requires_template: requiresTemplate,
   });
+
+  // Update customer with the latest conversation data after status update
+  try {
+    if (customer) {
+      upsertCustomer({
+        phone,
+        lead: resolvedLead,
+        conversation: updated,
+        profileName: contactName || null,
+      });
+    }
+  } catch {}
+
+  // Update customer memory with new information
+  try {
+    const updatedCustomer = updateCustomerMemory(customer?.id || (findCustomerByPhone(normalized)?.id), {
+      message: body,
+      extractedRequirements: requirements,
+      analysis: analyzeMessage(body),
+    });
+    customer = updatedCustomer;
+  } catch {}
+
+  // NOTE: We deliberately do NOT sync customer.status here.
+  // upsertCustomer already maps conversation statuses like 'opted_out'
+  // to customer statuses like 'not_interested'. Syncing newStatus
+  // verbatim would undo that mapping. The customer.status is now
+  // authoritative; only the conversation.status follows newStatus.
+
+  // Generate conversation summary if status changed
+  if (conversation.status !== newStatus && newStatus !== 'new') {
+    const summary = buildConversationSummary(updated, requirements);
+    if (summary) {
+      addConversationSummary(customer?.id, summary, updated.id);
+    }
+  }
 
   // Link enquiry. Prefer the enquiry already created by WhatsApp processing to avoid duplicates.
   let linkedEnquiryId = enquiry?.id || updated.linked_enquiry_id || null;
@@ -398,6 +504,55 @@ export async function regenerateReply(id) {
 
 export function updateConversation(id, patch = {}) {
   return updateConversationRecord(id, patch);
+}
+
+/**
+ * Build a conversation summary for customer history.
+ */
+function buildConversationSummary(conversation, requirements) {
+  const parts = [];
+
+  if (conversation.customer_name) {
+    parts.push(`Customer: ${conversation.customer_name}`);
+  } else if (conversation.business_name) {
+    parts.push(`Business: ${conversation.business_name}`);
+  }
+
+  if (conversation.business_category) {
+    parts.push(`Type: ${conversation.business_category}`);
+  }
+
+  if (conversation.product_type && conversation.cup_size) {
+    parts.push(`Requirement: ${conversation.product_type} cups, ${conversation.cup_size}`);
+  } else if (conversation.product_type) {
+    parts.push(`Requirement: ${conversation.product_type} cups`);
+  }
+
+  if (conversation.quantity && Number(conversation.quantity) > 0) {
+    parts.push(`Quantity: ${Number(conversation.quantity).toLocaleString()} units`);
+  }
+
+  if (conversation.delivery_location) {
+    parts.push(`Delivery: ${conversation.delivery_location}`);
+  }
+
+  if (conversation.status === 'opted_out' || conversation.status === 'opted-out') {
+    parts.push(`Outcome: Opted out - ${conversation.last_message || 'No reason given'}`);
+  } else if (conversation.status === 'converted') {
+    parts.push(`Outcome: Converted to customer`);
+  } else if (conversation.status === 'not_interested' || conversation.status === 'not-interested') {
+    parts.push(`Outcome: Not interested`);
+  } else if (conversation.price_enquiry) {
+    parts.push(`Status: Price enquiry - awaiting quotation`);
+  } else if (conversation.sample_required) {
+    parts.push(`Status: Sample requested`);
+  } else if (requirements.missing_info && requirements.missing_info.length > 0) {
+    parts.push(`Status: Awaiting more information (${requirements.missing_info.join(', ')})`);
+  } else {
+    parts.push(`Status: Requirements discussed`);
+  }
+
+  return parts.join(' | ');
 }
 
 export async function applyAiProposedActions(conversation, linkedEnquiryId, actions) {

@@ -36,6 +36,7 @@ const ALLOWED_PROPOSED_ACTION_TYPES = new Set([
   'create_handoff',
   'prepare_quotation_draft',
   'schedule_followup',
+  'send_whatsapp',
 ]);
 
 const ALLOWED_ENQUIRY_FIELDS = new Set([
@@ -104,12 +105,23 @@ function mergeRequirements(existing = {}, extracted = {}) {
 }
 
 function extractBudget(text) {
-  const match = text.match(/\bbudget(?:\s+is)?\s*[:=]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d+)?\s*(?:lakh|lac|k|thousand|per (?:cup|piece))?)/i);
-  return match ? match[1].trim() : '';
+  // Match patterns like "budget is Rs. 50000", "budget: 50000", "budget around 50000 Rs"
+  // Find the budget keyword, then skip non-digits, then capture the number
+  const match = text.match(/\bbudget\b[^0-9]*([0-9,]+(?:\.[0-9]+)?)/i);
+  if (!match) return '';
+  const amount = match[1].replace(/,/g, ''); // Remove commas from numbers like 50,000
+  // Check if there's a currency suffix after the number
+  const afterNumber = text.substring(match.index + match[0].length).match(/^\s*(rs\.?|inr|₹|lakh|lac|k|thousand)/i);
+  if (afterNumber) {
+    const suffix = afterNumber[1].replace(/^₹/, '').replace(/\.$/, ''); // Remove trailing period
+    return `${amount} ${suffix}`.trim();
+  }
+  return amount;
 }
 
 function extractTimeline(text) {
-  const match = text.match(/\b(?:by|within|in|needed by|delivery by|timeline|needed)\s+([A-Za-z0-9 ,./-]{2,40})/i);
+  // Match timeline patterns like "by next month", "within 2 weeks", "delivery by Friday"
+  const match = text.match(/\b(?:by|within|needed by|delivery by|timeline)\s+([A-Za-z0-9 ,./-]{2,40})/i);
   if (!match) return '';
   const value = clean(match[1].split(/[.!?]/)[0]);
   if (/cups?|ml|quantity/i.test(value)) return '';
@@ -165,6 +177,12 @@ export function computeMissingInfo(requirements = {}) {
   return missing;
 }
 
+import {
+  isSipzyBrandName,
+  pickPreferredNameMissingField,
+  SIPZY_BRAND_NAMES,
+} from './customer-names.js';
+
 function questionFor(field) {
   switch (field) {
     case 'product_type': return 'Would you like hot cups or cold cups?';
@@ -172,6 +190,7 @@ function questionFor(field) {
     case 'quantity': return 'What quantity are you looking for?';
     case 'delivery_location': return 'Where should the order be delivered?';
     case 'customer_name': return 'May I have your name or business name?';
+    case 'business_name': return 'May I have your café or business name?';
     default: return 'Could you share a few more details?';
   }
 }
@@ -188,6 +207,7 @@ export function generateLocalReply({ conversation = {}, requirements = {}, lastM
   const text = String(lastMessage || conversation.last_message || '');
   const merged = { ...requirements, ...conversation };
   const status = conversation.status || 'new';
+  const alreadyAsked = Array.isArray(merged.already_asked) ? merged.already_asked : [];
 
   if (status === 'opted_out' || status === 'opted-out') return null;
   if (status === 'not_interested' || status === 'not-interested') {
@@ -198,11 +218,60 @@ export function generateLocalReply({ conversation = {}, requirements = {}, lastM
   }
 
   if (/price|cost|rate|quote/i.test(text)) {
+    const type = merged.product_type || '';
+    const size = merged.cup_size || '';
+    const quantity = merged.quantity;
+    const hasTypeSizeQuantity =
+      Boolean(type) && Boolean(size) && (typeof quantity === 'number' || Number.isInteger(quantity)) && Number(quantity) > 0;
     const missing = Array.isArray(merged.missing_info) ? merged.missing_info : [];
-    if (missing.length) {
-      return `I cannot confirm pricing here, but the SIPZY team will provide a quotation once I have the cup type, size, quantity and delivery location. ${questionFor(missing[0])}`;
+    const needsName = missing.includes('customer_name') || missing.includes('business_name');
+    const needsAddress = missing.includes('delivery_location');
+
+    const acknowledgmentParts = [];
+    if (String(type).toLowerCase() === 'hot') acknowledgmentParts.push('hot');
+    else if (String(type).toLowerCase() === 'cold') acknowledgmentParts.push('cold');
+    if (size) acknowledgmentParts.push(size);
+    if (typeof quantity === 'number' && Number.isFinite(quantity) && Number(quantity) > 0) {
+      acknowledgmentParts.push(`${Number(quantity).toLocaleString()} units`);
     }
-    return 'I cannot confirm pricing here. The SIPZY team will review your requirements and send a quotation. Would you like me to arrange a sample as well?';
+
+    const nameField = pickPreferredNameMissingField(merged, missing);
+    const addressField = missing.includes('delivery_location') ? 'delivery_location' : null;
+
+    const bodyParts = [];
+
+    if (hasTypeSizeQuantity) {
+      bodyParts.push(
+        `Thanks for your enquiry for ${acknowledgmentParts.join(' ')}${needsName || needsAddress ? ',' : ''}`
+      );
+    } else if (acknowledgmentParts.length) {
+      bodyParts.push(`Thanks for your enquiry${needsName || needsAddress ? ',' : ''}`);
+    } else {
+      bodyParts.push('Thanks for your enquiry.');
+    }
+
+    if (needsName) {
+      if (nameField === 'business_name') {
+        bodyParts.push('Could you share the café or business name so we can prepare the quotation?');
+      } else {
+        bodyParts.push('Could you share your name or business name so we can prepare the quotation?');
+      }
+    }
+
+    if (needsAddress) {
+      bodyParts.push('Could you also share the delivery pincode or full address for our quotation?');
+    }
+
+    bodyParts.push(
+      'I will pass the details to the SIPZY team, who will confirm pricing and delivery options and send the quotation.'
+    );
+    if (needsName || needsAddress) {
+      bodyParts.push('Would a sample be useful while you decide?');
+    } else {
+      bodyParts.push('Would you like me to arrange a sample as well?');
+    }
+
+    return bodyParts.join(' ');
   }
 
   if (wantsProductInfo(text)) {
@@ -217,12 +286,34 @@ export function generateLocalReply({ conversation = {}, requirements = {}, lastM
   }
 
   if (/sample/i.test(text)) {
-    return 'I can arrange a sample. Could you confirm the cup type, size, quantity and delivery address so the SIPZY team can prepare it?';
+    const missing = Array.isArray(merged.missing_info) ? merged.missing_info : [];
+    const needsName = missing.includes('customer_name') || missing.includes('business_name');
+    const needsAddress = missing.includes('delivery_location');
+    const nameField = pickPreferredNameMissingField(merged, missing);
+
+    const bodyParts = [];
+    bodyParts.push(
+      needsName && needsAddress
+        ? 'I can arrange a sample. Could you share the café or business name and the delivery address so the SIPZY team can prepare it?'
+        : needsName
+          ? 'I can arrange a sample. Could you share the café or business name so the SIPZY team can prepare it?'
+          : needsAddress
+            ? 'I can arrange a sample. Could you share the delivery address so the SIPZY team can prepare it?'
+            : 'I can arrange a sample. Could you confirm the cup type, size and quantity so the SIPZY team can prepare it?'
+    );
+    return bodyParts.join(' ');
   }
 
+  // Filter out already-asked questions to avoid repetition
   const missing = Array.isArray(merged.missing_info) ? merged.missing_info : [];
+  const unansweredMissing = missing.filter(field => !alreadyAsked.includes(field));
+  if (unansweredMissing.length) {
+    const preferred = pickPreferredNameMissingField(merged, unansweredMissing) || unansweredMissing[0];
+    return questionFor(preferred);
+  }
+  // If all missing questions were already asked, acknowledge and move forward
   if (missing.length) {
-    return questionFor(missing[0]);
+    return 'Thank you for your patience. I have noted your requirements. The SIPZY team will confirm pricing, availability and delivery details. Is there anything specific you would like to know?';
   }
 
   const summaryParts = [];
@@ -415,6 +506,17 @@ function validateProposedAction(action) {
     // Accept ISO date or datetime; reject obviously malformed.
     if (!/^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/.test(date)) return null;
     return { type, follow_up_date: date };
+  }
+  if (type === 'send_whatsapp' || type === 'whatsapp_send') {
+    // Allow the action type to pass validation; execution will reject it
+    // with 'not implemented' until Phase 2 sending is enabled.
+    const fields = action.fields && typeof action.fields === 'object' && !Array.isArray(action.fields) ? action.fields : {};
+    const clean = {};
+    if (fields.phone !== undefined) clean.phone = String(fields.phone || '').trim() || '';
+    if (fields.body !== undefined) clean.body = String(fields.body || '').trim().slice(0, 4000);
+    if (fields.media_url !== undefined) clean.media_url = String(fields.media_url || '').trim().slice(0, 500);
+    if (!Object.keys(clean).length) return null;
+    return { type, fields: clean };
   }
   return null;
 }
