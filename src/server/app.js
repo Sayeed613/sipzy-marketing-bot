@@ -26,6 +26,7 @@ import { errorSanitizer } from './middleware/errorSanitizer.js';
 import { listLeads } from './services/leads.js';
 import { listEnquiries } from './services/enquiries.js';
 import { outreachStats } from './services/outreach.js';
+import outboundRouter from './routes/outbound.js';
 import outreachRouter from './routes/outreach.js';
 
 /**
@@ -212,6 +213,7 @@ export function createApp() {
   // approval requests, outbound pipeline status, and sales analytics.
   app.use('/api/v3/inbound', inboundRouter);
   app.use('/api/v3/analytics', analyticsRouter);
+  app.use('/api/v3/outbound', outboundRouter);
 
   // ---- 404 handler for unknown routes ----
   app.use((_req, res) => {
