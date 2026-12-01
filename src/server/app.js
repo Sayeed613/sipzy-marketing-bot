@@ -20,6 +20,7 @@ import authRouter from './routes/auth.js';
 import { attachUser, requireAuth, domainAccess } from './middleware/auth.js';
 import inboundRouter from './routes/inbound.js';
 import { createRateLimiter, clientIpKey } from './middleware/rateLimit.js';
+import analyticsRouter from './routes/analytics.js';
 import { auditMutations } from './middleware/audit.js';
 import { errorSanitizer } from './middleware/errorSanitizer.js';
 import { listLeads } from './services/leads.js';
@@ -208,8 +209,9 @@ export function createApp() {
 
   // ---- Control Centre API (public, read-only dashboards) ----
   // These endpoints expose inbound conversations, customer context, tasks,
-  // and approval requests for the Agent Control Centre dashboard.
+  // approval requests, outbound pipeline status, and sales analytics.
   app.use('/api/v3/inbound', inboundRouter);
+  app.use('/api/v3/analytics', analyticsRouter);
 
   // ---- 404 handler for unknown routes ----
   app.use((_req, res) => {

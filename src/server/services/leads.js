@@ -914,6 +914,31 @@ function findDuplicateLeadIds() {
   return ids;
 }
 
+/**
+ * Store market research summary against a lead.
+ * @param {string} id - lead id
+ * @param {string} researchJson - JSON string of research summary
+ * @returns {boolean} true if updated
+ */
+function updateLeadResearch(id, researchJson) {
+  const stmt = db.prepare('UPDATE leads SET research_summary = ? WHERE id = ?');
+  const result = stmt.run(researchJson, id);
+  return result.changes > 0;
+}
+
+/**
+ * Store lead qualification label and reason against a lead.
+ * @param {string} id - lead id
+ * @param {string} label - qualification label (high/medium/low/not_reviewed)
+ * @param {string} reasonJson - JSON string of qualification reason
+ * @returns {boolean} true if updated
+ */
+function updateLeadQualification(id, label, reasonJson) {
+  const stmt = db.prepare('UPDATE leads SET lead_qualification = ?, lead_qualification_reason = ? WHERE id = ?');
+  const result = stmt.run(label, reasonJson, id);
+  return result.changes > 0;
+}
+
 export {
   upsertLead,
   createLead,
@@ -933,4 +958,6 @@ export {
   assessLeadQuality,
   getLeadQuality,
   withQuality,
+  updateLeadResearch,
+  updateLeadQualification,
 };
