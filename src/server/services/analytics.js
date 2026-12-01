@@ -211,11 +211,11 @@ export function conversionLeadToQualified() {
 
 // ── Campaign performance ───────────────────────────────────────────────────────
 
-/ **
-  * Campaign performance summary from campaigns + campaign_leads.
-  * Uses the existing campaigns table (not campaign_runs).
-  */
- export function campaignPerformance() {
+/**
+ * Campaign performance summary from campaigns + campaign_leads.
+ * Uses the existing campaigns table (not campaign_runs).
+ */
+export function campaignPerformance() {
   try {
     const rows = db.prepare(
       `SELECT
