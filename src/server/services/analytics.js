@@ -117,10 +117,10 @@ export function countOutboundMessages() {
   return db.prepare('SELECT COUNT(*) AS n FROM conversation_messages WHERE direction = \'outbound\'').get().n;
 }
 
-/** Count conversations that contain an opt-out signal. */
-export function countOptOutConversations() {
+  /** Count conversations that contain an opt-out signal. */
+ export function countOptOutConversations() {
   return db.prepare(
-    "SELECT COUNT(DISTINCT c.id) AS n FROM conversations c JOIN conversation_messages m ON m.conversation_id = c.id WHERE LOWER(m.message_text) LIKE '%stop%' OR LOWER(m.message_text) LIKE '%unsubscribe%' OR LOWER(m.message_text) LIKE '%opt out%'"
+    "SELECT COUNT(DISTINCT c.id) AS n FROM conversations c JOIN conversation_messages m ON m.conversation_id = c.id WHERE LOWER(m.body) LIKE '%stop%' OR LOWER(m.body) LIKE '%unsubscribe%' OR LOWER(m.body) LIKE '%opt out%'"
   ).get().n;
 }
 
@@ -211,35 +211,31 @@ export function conversionLeadToQualified() {
 
 // ── Campaign performance ───────────────────────────────────────────────────────
 
-/**
- * Campaign performance summary from campaign_runs + campaign_leads.
- * Requires campaign tables to exist (migration may not have run in some DBs).
- */
-export function campaignPerformance() {
+/ **
+  * Campaign performance summary from campaigns + campaign_leads.
+  * Uses the existing campaigns table (not campaign_runs).
+  */
+ export function campaignPerformance() {
   try {
     const rows = db.prepare(
       `SELECT
-         cr.id AS campaign_run_id,
-         cr.campaign_id,
-         cr.name AS campaign_name,
-         cr.status AS run_status,
-         cr.created_at,
-         cr.completed_at,
-         (SELECT COUNT(*) FROM campaign_leads cl WHERE cl.campaign_run_id = cr.id) AS leads_targeted,
-         (SELECT COUNT(*) FROM campaign_leads cl WHERE cl.campaign_run_id = cr.id AND cl.status = 'contacted') AS leads_contacted,
-         (SELECT COUNT(*) FROM campaign_leads cl WHERE cl.campaign_run_id = cr.id AND cl.status = 'reply_received') AS leads_replied
-       FROM campaign_runs cr
-       ORDER BY cr.created_at DESC
+         c.id AS campaign_id,
+         c.name AS campaign_name,
+         c.status AS campaign_status,
+         c.created_at,
+         (SELECT COUNT(*) FROM campaign_leads cl WHERE cl.campaign_id = c.id) AS leads_targeted,
+         (SELECT COUNT(*) FROM campaign_leads cl WHERE cl.campaign_id = c.id AND cl.status = 'contacted') AS leads_contacted,
+         (SELECT COUNT(*) FROM campaign_leads cl WHERE cl.campaign_id = c.id AND cl.status = 'reply_received') AS leads_replied
+       FROM campaigns c
+       ORDER BY c.created_at DESC
        LIMIT 100`
     ).all();
 
     return rows.map(row => ({
-      campaign_run_id: row.campaign_run_id,
       campaign_id: row.campaign_id,
       campaign_name: row.campaign_name,
-      run_status: row.run_status,
+      campaign_status: row.campaign_status,
       created_at: row.created_at,
-      completed_at: row.completed_at,
       leads_targeted: row.leads_targeted,
       leads_contacted: row.leads_contacted,
       leads_replied: row.leads_replied,
@@ -247,29 +243,28 @@ export function campaignPerformance() {
       reply_rate: row.leads_targeted > 0 ? row.leads_replied / row.leads_targeted : 0,
     }));
   } catch {
-    // Campaign tables may not exist.
     return [];
   }
 }
 
-/** Aggregate campaign performance across all runs. */
-export function aggregateCampaignPerformance() {
-  const runs = campaignPerformance();
+/** Aggregate campaign performance across all campaigns. */
+ export function aggregateCampaignPerformance() {
+  const campaigns = campaignPerformance();
   let totalTargeted = 0;
   let totalContacted = 0;
   let totalReplied = 0;
-  let runsCompleted = 0;
+  let activeCampaigns = 0;
 
-  for (const run of runs) {
-    totalTargeted += run.leads_targeted;
-    totalContacted += run.leads_contacted;
-    totalReplied += run.leads_replied;
-    if (run.run_status === 'completed') runsCompleted += 1;
+  for (const c of campaigns) {
+    totalTargeted += c.leads_targeted;
+    totalContacted += c.leads_contacted;
+    totalReplied += c.leads_replied;
+    if (c.campaign_status === 'active') activeCampaigns += 1;
   }
 
   return {
-    total_campaign_runs: runs.length,
-    completed_runs: runsCompleted,
+    total_campaigns: campaigns.length,
+    active_campaigns: activeCampaigns,
     total_leads_targeted: totalTargeted,
     total_leads_contacted: totalContacted,
     total_leads_replied: totalReplied,
