@@ -105,6 +105,8 @@ function initDb() {
       approved_for_outreach INTEGER NOT NULL DEFAULT 0,
       approved_by TEXT NOT NULL DEFAULT '',
       approved_at TEXT,
+      research_summary TEXT,
+      lead_qualification_reason TEXT NOT NULL DEFAULT '',
       created_at    TEXT NOT NULL
     );
 

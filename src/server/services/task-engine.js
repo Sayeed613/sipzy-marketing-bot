@@ -333,9 +333,11 @@ export function recoverAbandoned() {
  */
 export function pauseAll(reason = 'operator_pause') {
   const dbNow = nowIso();
-  db().prepare(
+  const stmt = db().prepare(
     `UPDATE agent_tasks SET status = 'hold', hold_reason = ?, updated_at = ? WHERE status IN ('pending','hold')`
-  ).run(reason, dbNow);
+  );
+  stmt.run(reason, dbNow);
+  return { paused: stmt.changes };
 }
 
 /**
@@ -343,9 +345,11 @@ export function pauseAll(reason = 'operator_pause') {
  */
 export function resumeAll() {
   const dbNow = nowIso();
-  db().prepare(
+  const stmt = db().prepare(
     `UPDATE agent_tasks SET status = 'pending', hold_reason = NULL, updated_at = ? WHERE status = 'hold' AND hold_reason = 'operator_pause'`
-  ).run(dbNow);
+  );
+  stmt.run(dbNow);
+  return { resumed: stmt.changes };
 }
 
 /**
@@ -353,14 +357,16 @@ export function resumeAll() {
  * as held so they are reclaimed by the next recover pass.
  */
 export function emergencyStop(reason = 'operator_emergency_stop') {
-  pauseAll(reason);
+  const paused = pauseAll(reason);
   const dbNow = nowIso();
   const stopBefore = new Date(Date.now() - 1 * 60 * 1000).toISOString();
-  db().prepare(
+  const stmt = db().prepare(
     `UPDATE agent_tasks
      SET status = 'hold', hold_reason = ?, updated_at = ?, last_heartbeat_at = ?
-     WHERE status = 'running' AND last_heartbeat_at < ?`
-  ).run(reason, dbNow, dbNow, stopBefore);
+     WHERE status = 'running' AND (last_heartbeat_at < ? OR last_heartbeat_at IS NULL)`
+  );
+  stmt.run(reason, dbNow, dbNow, stopBefore);
+  return { paused: paused.paused, stopped: stmt.changes };
 }
 
 /**

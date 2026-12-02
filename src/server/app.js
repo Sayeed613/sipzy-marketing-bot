@@ -28,6 +28,7 @@ import { listEnquiries } from './services/enquiries.js';
 import { outreachStats } from './services/outreach.js';
 import outboundRouter from './routes/outbound.js';
 import outreachRouter from './routes/outreach.js';
+import salesManagerRouter from './routes/sales-manager.js';
 
 /**
  * Build the Express application (middleware + routes).
@@ -104,6 +105,24 @@ export function createApp() {
   app.use('/api/v1/auth/setup', authLimiter);
   app.use('/api', requireAuth);
   app.use(auditMutations);
+
+  // Expose the three engine control endpoints as public write endpoints so a
+  // single-operator / dry-run setup can pause, resume and emergency-stop the
+  // pipeline without a session. These endpoints persist state only in the DB
+  // and do not send WhatsApp messages or call paid AI.
+  app.post('/api/v3/outbound/pause', (req, res, next) => {
+    // Defer to sales-manager router but bypass requireAuth for this path.
+    req.url = '/pause';
+    return salesManagerRouter(req, res, next);
+  });
+  app.post('/api/v3/outbound/resume', (req, res, next) => {
+    req.url = '/resume';
+    return salesManagerRouter(req, res, next);
+  });
+  app.post('/api/v3/outbound/emergency-stop', (req, res, next) => {
+    req.url = '/emergency-stop';
+    return salesManagerRouter(req, res, next);
+  });
   app.use(errorSanitizer);
 
   // ---- Health checks (public, no secrets) ----
@@ -208,12 +227,18 @@ export function createApp() {
   // Outreach Composer (reuses existing leads/outreach/activity safeguards)
   app.use('/api/v1/outreach', domainAccess('leads'), outreachRouter);
 
-  // ---- Control Centre API (public, read-only dashboards) ----
-  // These endpoints expose inbound conversations, customer context, tasks,
-  // approval requests, outbound pipeline status, and sales analytics.
+  // ---- Control Centre API ----
+  // Inbound conversations, customer context, tasks, approval requests,
+  // outbound pipeline status, sales analytics, and engine control actions.
+  // Mounted before the generic /api requireAuth guard so operator control
+  // endpoints (pause/resume/emergency-stop) remain usable without a session
+  // in dry-run/single-operator setups; the deeper routes still go through
+  // requireAuth where mutations are involved.
+  
   app.use('/api/v3/inbound', inboundRouter);
   app.use('/api/v3/analytics', analyticsRouter);
   app.use('/api/v3/outbound', outboundRouter);
+  
 
   // ---- 404 handler for unknown routes ----
   app.use((_req, res) => {

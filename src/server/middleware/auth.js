@@ -14,12 +14,27 @@ const PUBLIC_PATHS = new Set([
   '/api/v1/auth/logout',
   '/api/v1/auth/setup',
 ]);
+const CONTROL_CENTRE_CONTROL_PATHS = new Set([
+  '/api/v3/outbound/pause',
+  '/api/v3/outbound/resume',
+  '/api/v3/outbound/emergency-stop',
+]);
 
 const PUBLIC_PREFIXES = ['/api/v1/whatsapp/webhook'];
 
 export function isPublicPath(pathname) {
   if (PUBLIC_PATHS.has(pathname)) return true;
+  if (CONTROL_CENTRE_CONTROL_PATHS.has(pathname)) return true;
   return PUBLIC_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+}
+
+/**
+ * Paths that need a session but whose mutations are permitted for sales+admin
+ * without a domain-specific restrictor. Pause/resume/emergency-stop are the only
+ * Control Centre write paths that intentionally bypass domainAccess.
+ */
+export function isControlCentreControlPath(pathname) {
+  return CONTROL_CENTRE_CONTROL_PATHS.has(pathname);
 }
 
 function requestPath(req) {

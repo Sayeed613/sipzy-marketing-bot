@@ -275,7 +275,7 @@ router.get('/pipelines/:id', (req, res) => {
  * Enqueue a new outbound pipeline for a lead.
  * The payload must include leadId and an idempotency key.
  */
-router.post('/pipelines', (req, res) => {
+router.post('/pipelines', async (req, res) => {
   try {
     const { idempotencyKey, leadId, city, category, externalId, name } = req.body || {};
 
@@ -286,11 +286,13 @@ router.post('/pipelines', (req, res) => {
       return res.status(400).json({ error: 'leadId is required', code: 'missing_lead_id' });
     }
 
-    const existing = readTask(idempotencyKey)
-      || (() => {
-          const db = (await import('../db/index.js')).getDb();
-          return db.prepare('SELECT * FROM agent_tasks WHERE idempotency_key = ?').get(idempotencyKey?.trim());
-        })();
+    let existing = readTask(idempotencyKey);
+    if (!existing) {
+      const { getDb } = await import('../db/index.js');
+      const db = getDb();
+      const row = db.prepare('SELECT * FROM agent_tasks WHERE idempotency_key = ?').get(idempotencyKey?.trim());
+      if (row) existing = rowToTask(row);
+    }
 
     // If a terminal task already exists for this idempotency key, return it.
     if (existing && (existing.status === 'completed' || existing.status === 'failed' || existing.status === 'dead_letter')) {
@@ -447,7 +449,7 @@ router.get('/approvals/:id', (req, res) => {
  * On approve: resolve the held task via the Sales Manager's executeTask so the
  * approved proposal is executed under policy.
  */
-router.post('/approvals/:requestId/respond', (req, res) => {
+router.post('/approvals/:requestId/respond', async (req, res) => {
   try {
     const { response, respondedBy } = req.body || {};
     if (!response || !['approved', 'rejected'].includes(response)) {
@@ -560,7 +562,7 @@ router.get('/customers', (req, res) => {
 /**
  * GET /api/v3/outbound/customers/:phone — full customer + context + latest conversation
  */
-router.get('/customers/:phone', (req, res) => {
+router.get('/customers/:phone', async (req, res) => {
   try {
     const phone = String(req.params.phone).trim();
     if (!phone) return res.status(400).json({ error: 'phone is required', code: 'missing_phone' });
@@ -592,13 +594,16 @@ router.get('/customers/:phone', (req, res) => {
 
 /**
  * POST /api/v3/outbound/pause
- * Pause all pending/hold tasks via the worker's pauseAll.
+ * Pause all pending/hold tasks via the task engine's pauseAll.
+ * Persists the reason on the engine-paused tasks so resumeAll only
+ * resumes tasks that were paused by the engine (not operator holds).
  */
-router.post('/pause', (req, res) => {
+router.post('/pause', async (req, res) => {
   try {
     const reason = String(req.body?.reason || 'operator_pause').trim();
-    const result = pauseAll(reason);
-    return res.json({ paused: result.length, reason });
+    const paused = pauseAll(reason);
+    const count = Array.isArray(paused) ? paused.length : 0;
+    return res.json({ paused: count, reason, status: 'paused' });
   } catch (err) {
     console.error('[sales-manager/pause] error:', err.message);
     return res.status(500).json({ error: 'Internal error', code: 'internal_error' });
@@ -607,12 +612,14 @@ router.post('/pause', (req, res) => {
 
 /**
  * POST /api/v3/outbound/resume
- * Resume engine-paused tasks.
+ * Resume engine-paused tasks that were paused by the engine (hold_reason
+ * = 'operator_pause'). Other operator holds are not resumed automatically.
  */
-router.post('/resume', (req, res) => {
+router.post('/resume', async (req, res) => {
   try {
     const resumed = resumeAll();
-    return res.json({ resumed: resumed.length });
+    const count = Array.isArray(resumed) ? resumed.length : 0;
+    return res.json({ resumed: count, status: 'resumed' });
   } catch (err) {
     console.error('[sales-manager/resume] error:', err.message);
     return res.status(500).json({ error: 'Internal error', code: 'internal_error' });
@@ -621,13 +628,19 @@ router.post('/resume', (req, res) => {
 
 /**
  * POST /api/v3/outbound/emergency-stop
- * Emergency-stop: hold stale running tasks.
+ * Emergency-stop: hold newly claimable tasks and mark stale running tasks
+ * (last_heartbeat_at older than 1 minute OR NULL) as held so they are
+ * reclaimed by the next recoverAbandoned pass.
+ *
+ * Does not require SCHEDULER_ENABLED=true. Persists global execution-control
+ * state in the agent_tasks table (status + hold_reason).
  */
-router.post('/emergency-stop', (req, res) => {
+router.post('/emergency-stop', async (req, res) => {
   try {
     const reason = String(req.body?.reason || 'operator_emergency_stop').trim();
     const stopped = emergencyStop(reason);
-    return res.json({ stopped: stopped.length, reason });
+    const count = Array.isArray(stopped) ? stopped.length : 0;
+    return res.json({ stopped: count, reason, status: 'emergency_stopped' });
   } catch (err) {
     console.error('[sales-manager/emergency-stop] error:', err.message);
     return res.status(500).json({ error: 'Internal error', code: 'internal_error' });
